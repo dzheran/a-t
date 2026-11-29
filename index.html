@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="uk"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Перегони на слух</title>
+<style>
+body{font:20px system-ui,sans-serif;margin:0;padding:16px;background:#111;color:#fff}
+h1{font-size:24px}
+button{display:block;width:100%;padding:22px;margin:12px 0;font-size:22px;border-radius:14px;border:2px solid #fff;background:#222;color:#fff}
+#start{background:#0a6}
+details{margin:12px 0;line-height:1.4}
+</style></head><body>
+<h1>Перегони на слух</h1>
+<button id="start">Старт</button>
+<button id="sens" aria-pressed="true">Сенсори: увімкнено</button>
+<button id="opp">Суперники: 2</button>
+<button id="cal">Калібрування сенсорів</button>
+<button id="hint" aria-pressed="false">Голосові підказки: вимкнено</button>
+<details><summary>Допомога</summary>
+<p>Тримайте телефон екраном до себе. Натисніть «Калібрування», утримуйте телефон у зручному положенні 3 секунди до звукового сигналу: це стане нейтральним положенням.</p>
+<p>Нахил від себе — газ, нахил до себе — гальмо. Нахил ліворуч/праворуч — кермування.</p>
+<p>Постійний тон — це центр дороги. Він звучить у тій стороні, куди треба їхати. Чим вищий тон, тим ближче ви до краю. Гучний гуркіт — ви з’їхали з дороги, швидкість падає.</p>
+<p>Перед поворотом лунає короткий сигнал з боку повороту; вищий тон — крутіший поворот. Якщо ввімкнені голосові підказки, додатково звучить «ліворуч» або «праворуч», а під час гальмування — відстань до фінішу.</p>
+<p>Суперники: кожен їде зі своїм звуком. Звук попереду яскравий, а позаду глухий. Чим ближче суперник, тим гучніше, а його бік чути в стереопанорамі. Обгін і те, що вас обігнали, озвучуються разом з вашим місцем. Якщо в’їхати суперникові ззаду, швидкість впаде. Кількість суперників (1–3) змінюється кнопкою.</p>
+<p>Дистанція траси 3000 метрів. Натисніть «Стоп», щоб перервати.</p>
+</details>
+<script>
+const $=id=>document.getElementById(id),clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const L=3000,VMAX=60;
+let ac,run=false,sens=true,hints=false,listening=false,raf,wl;
+let cal={b:0,g:0},tilt={b:0,g:0},keys={l:0,r:0,u:0,d:0};
+let eng,engG,bea,beaG,beaPan,nG,track,S;
+let opps=[],nOpp=2;
+
+function speak(t){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='uk-UA';speechSynthesis.speak(u)}catch(e){}}
+function beep(f,d,p=0,g=.3){const o=ac.createOscillator(),G=ac.createGain(),P=ac.createStereoPanner();
+ o.frequency.value=f;P.pan.value=p;G.gain.setValueAtTime(g,ac.currentTime);
+ G.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+ o.connect(G);G.connect(P);P.connect(ac.destination);o.start();o.stop(ac.currentTime+d)}
+
+async function enableSensors(){
+ try{if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission){
+  if(await DeviceOrientationEvent.requestPermission()!=='granted')return false}}catch(e){return false}
+ if(!listening){addEventListener('deviceorientation',e=>{if(e.beta!=null){tilt.b=e.beta;tilt.g=e.gamma||0}});listening=true}
+ return true}
+
+function initAudio(){
+ if(ac){ac.resume();return}
+ ac=new(window.AudioContext||window.webkitAudioContext)();
+ eng=ac.createOscillator();eng.type='sawtooth';engG=ac.createGain();engG.gain.value=0;
+ const lp=ac.createBiquadFilter();lp.frequency.value=500;
+ eng.connect(lp);lp.connect(engG);engG.connect(ac.destination);eng.start();
+ bea=ac.createOscillator();bea.type='sine';beaG=ac.createGain();beaG.gain.value=0;beaPan=ac.createStereoPanner();
+ bea.connect(beaG);beaG.connect(beaPan);beaPan.connect(ac.destination);bea.start();
+ const buf=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate),d=buf.getChannelData(0);
+ for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ const n=ac.createBufferSource();n.buffer=buf;n.loop=true;
+ const nf=ac.createBiquadFilter();nf.frequency.value=300;nG=ac.createGain();nG.gain.value=0;
+ n.connect(nf);nf.connect(nG);nG.connect(ac.destination);n.start()}
+
+function makeTrack(){const s=[];let d=0,seed=Date.now()%100000+1;
+ const r=()=>(seed=(seed*16807)%2147483647)/2147483647;
+ while(d<L+400){const a=150+r()*150;s.push({a:d,b:d+a,k:0});d+=a;
+  const c=120+r()*120;s.push({a:d,b:d+c,k:(r()<.5?-1:1)*(.4+r()*.6)});d+=c}
+ return s}
+const kAt=d=>{for(const s of track)if(d>=s.a&&d<s.b)return s.k;return 0};
+
+function makeOpps(){
+ killOpps();
+ for(let i=0;i<nOpp;i++){
+  const o=ac.createOscillator();o.type='square';
+  const f=ac.createBiquadFilter(),g=ac.createGain(),p=ac.createStereoPanner();
+  g.gain.value=0;o.connect(f);f.connect(g);g.connect(p);p.connect(ac.destination);o.start();
+  const d=30+i*35;
+  opps.push({n:i+1,d,v:0,base:36+Math.random()*10,lane0:i%2?.5:-.5,lane:0,ph:Math.random()*6,ahead:true,hit:0,o,f,g,p})}}
+function killOpps(){opps.forEach(q=>{try{q.o.stop();q.o.disconnect();q.g.disconnect()}catch(e){}});opps=[]}
+function updOpps(dt){
+ const t=ac.currentTime;
+ for(const q of opps){
+  const tv=q.base*(1-.35*Math.abs(kAt(q.d)));
+  q.v+=clamp(tv-q.v,-20*dt,12*dt);
+  q.d+=q.v*dt;
+  q.lane=clamp(q.lane0+Math.sin(S.t*.4+q.ph)*.4,-.8,.8);
+  const gap=q.d-S.d,ahead=gap>0,pan=clamp((q.lane-S.e)*1.5,-1,1);
+  if(ahead!==q.ahead){q.ahead=ahead;
+   const pl=1+opps.filter(x=>x.d>S.d).length;
+   speak((ahead?'Гонщик '+q.n+' вас обігнав':'Обігнали гонщика '+q.n)+'. Ви на '+pl+' місці')}
+  if(ahead&&gap<4&&Math.abs(q.lane-S.e)<.3){
+   S.v=Math.min(S.v,q.v);
+   if(S.t-q.hit>.6){q.hit=S.t;beep(120,.25,pan,.5)}}
+  const dist=Math.abs(gap),vol=dist<200?.25*Math.pow(1-dist/200,1.5):0;
+  q.o.frequency.setTargetAtTime(70+q.v*4.5+q.n*9,t,.1);
+  q.f.frequency.setTargetAtTime(ahead?900:250,t,.1);
+  q.g.gain.setTargetAtTime(vol,t,.1);
+  q.p.pan.setTargetAtTime(pan,t,.1)}}
+
+async function start(){
+ initAudio();
+ if(sens&&!(await enableSensors())){speak('Немає доступу до сенсорів');return}
+ try{wl=await navigator.wakeLock.request('screen')}catch(e){}
+ track=makeTrack();
+ S={d:0,v:0,e:0,ks:0,t:0,warned:-1,lastSay:0,fin:false};
+ makeOpps();run=true;$('start').textContent='Стоп';
+ for(let i=3;i>0;i--){beep(440,.2);await new Promise(r=>setTimeout(r,800));if(!run)return}
+ beep(880,.5);last=performance.now();raf=requestAnimationFrame(loop)}
+
+function stop(msg){
+ run=false;cancelAnimationFrame(raf);$('start').textContent='Старт';
+ engG.gain.value=0;beaG.gain.value=0;nG.gain.value=0;killOpps();
+ try{wl&&wl.release()}catch(e){}
+ if(msg)speak(msg)}
+
+let last=0;
+function loop(now){
+ if(!run)return;
+ const dt=Math.min(.05,(now-last)/1000);last=now;
+ let thr=0,steer=0;
+ if(sens){thr=-(tilt.b-cal.b)/20;steer=(tilt.g-cal.g)/25}
+ thr+=keys.u-keys.d;steer+=keys.r-keys.l;
+ thr=clamp(thr,-1,1);steer=clamp(steer,-1,1);
+ if(Math.abs(thr)<.15)thr=0;if(Math.abs(steer)<.08)steer=0;
+ const off=Math.abs(S.e)>1;
+ S.v+=(thr>0?thr*18:thr*35)*dt-S.v*.02*dt;
+ if(off)S.v-=25*dt;
+ S.v=clamp(S.v,0,VMAX);
+ S.d+=S.v*dt;S.t+=dt;
+ S.ks+=(kAt(S.d)-S.ks)*Math.min(1,dt*2);
+ S.e+=(steer*(.6+S.v/60)*.9-S.ks*S.v*.02)*dt;
+ S.e=clamp(S.e,-1.6,1.6);
+ // warning before a curve
+ const look=Math.max(60,S.v*4);
+ for(let i=0;i<track.length;i++){const s=track[i];
+  if(s.k&&s.a>S.d&&s.a-S.d<look&&S.warned<i){S.warned=i;
+   beep(500+Math.abs(s.k)*600,.25,s.k>0?1:-1,.4);
+   if(hints)speak(s.k>0?'праворуч':'ліворуч');break}}
+ // braking distance
+ if(hints&&thr<-.2&&now-S.lastSay>6000){S.lastSay=now;speak(Math.round(L-S.d)+' метрів до фінішу')}
+ updOpps(dt);
+ // sound
+ const t=ac.currentTime;
+ engG.gain.setTargetAtTime(.12,t,.1);eng.frequency.setTargetAtTime(50+S.v*5,t,.1);
+ bea.frequency.setTargetAtTime(520+Math.min(1.6,Math.abs(S.e))*300,t,.05);
+ beaG.gain.setTargetAtTime(off?0:.12,t,.05);
+ beaPan.pan.setTargetAtTime(clamp(-S.e,-1,1),t,.05);
+ nG.gain.setTargetAtTime(off?.5:0,t,.05);
+ if(S.d>=L){const pl=1+opps.filter(o=>o.d>=L).length,tot=opps.length+1;beep(1000,.8);stop('Фініш! Ви на '+pl+' місці з '+tot+'. Час '+Math.round(S.t)+' секунд');return}
+ raf=requestAnimationFrame(loop)}
+
+$('start').onclick=()=>run?stop('Зупинено'):start();
+$('sens').onclick=e=>{sens=!sens;e.target.setAttribute('aria-pressed',sens);
+ e.target.textContent='Сенсори: '+(sens?'увімкнено':'вимкнено')};
+$('hint').onclick=e=>{hints=!hints;e.target.setAttribute('aria-pressed',hints);
+ e.target.textContent='Голосові підказки: '+(hints?'увімкнено':'вимкнено')};
+$('opp').onclick=e=>{nOpp=nOpp%3+1;e.target.textContent='Суперники: '+nOpp};
+$('cal').onclick=async()=>{initAudio();if(!(await enableSensors())){speak('Немає доступу до сенсорів');return}
+ speak('Тримайте телефон нерухомо');
+ setTimeout(()=>{cal={b:tilt.b,g:tilt.g};beep(880,.3)},3000)};
+addEventListener('keydown',e=>{const k={ArrowLeft:'l',ArrowRight:'r',ArrowUp:'u',ArrowDown:'d'}[e.key];if(k)keys[k]=1});
+addEventListener('keyup',e=>{const k={ArrowLeft:'l',ArrowRight:'r',ArrowUp:'u',ArrowDown:'d'}[e.key];if(k)keys[k]=0});
+</script></body></html>
